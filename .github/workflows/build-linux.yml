@@ -79,4 +79,4 @@ jobs:
           ldd minichlink | tee ldd.txt
           grep -Eq "libusb-1.0.so.0 => $PWD/(./)?libusb-1.0.so.0" ldd.txt
           ./minichlink -h 2>&1 | head -3 | tee help.txt
-          grep -q "minichlink version" help.txt
+          grep -q "Usage: minichlink" help.txt
