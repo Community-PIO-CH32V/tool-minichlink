@@ -1,0 +1,82 @@
+name: Build minichlink (Linux x86_64)
+
+# Builds the Linux binaries for the `linux` branch on Ubuntu 22.04
+# (glibc 2.35), so they also run on older distributions than the
+# ubuntu-latest build of the ch32fun CI does. libusb is shipped next to
+# the binary and found through RUNPATH $ORIGIN; libudev.so.1 comes from
+# the system.
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: ch32fun repository to build from
+        default: Community-PIO-CH32V/ch32v003fun
+      ref:
+        description: Commit, branch or tag
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential libusb-1.0-0-dev libudev-dev patchelf git ca-certificates
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          path: src
+
+      - name: Build
+        run: |
+          cd src/minichlink
+          make clean
+          make -j$(nproc) minichlink minichlink.so
+
+      - name: Package
+        run: |
+          mkdir out
+          cp src/minichlink/minichlink src/minichlink/minichlink.so src/minichlink/99-minichlink.rules out/
+          cp -L "$(ldd out/minichlink | awk '/libusb-1.0.so.0/ {print $3}')" out/libusb-1.0.so.0
+          patchelf --set-rpath '$ORIGIN' out/minichlink out/minichlink.so
+          git -C src rev-parse HEAD > out/SOURCE_COMMIT
+          cd out
+          readelf -d minichlink minichlink.so | grep -E 'RUNPATH|NEEDED'
+          echo "Highest glibc symbol version:"
+          objdump -T minichlink minichlink.so libusb-1.0.so.0 | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+          sha256sum *
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minichlink-linux-x86_64
+          path: out/
+
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install only libudev (no libusb)
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libudev1
+          ! ldconfig -p | grep -q libusb-1.0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: minichlink-linux-x86_64
+          path: pkg
+
+      - name: Run the packaged binary
+        run: |
+          cd pkg
+          chmod +x minichlink
+          ldd minichlink | tee ldd.txt
+          grep -q "libusb-1.0.so.0 => $PWD/libusb-1.0.so.0" ldd.txt
+          ./minichlink -h 2>&1 | head -3 | tee help.txt
+          grep -q "minichlink version" help.txt
